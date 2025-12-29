@@ -1,90 +1,58 @@
 use std::{
     cell::UnsafeCell,
-    io::{self, ErrorKind},
-    os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
-    sync::atomic::{AtomicU32, AtomicUsize, Ordering},
+    io::{self},
+    sync::atomic::{AtomicU32, Ordering},
 };
 
-use memmap2::{MmapMut, MmapOptions};
-use zerocopy::{FromZeros, IntoBytes};
+use memmap2::MmapMut;
+use zerocopy::FromZeros;
 
 use crate::sys::{
-    IOUringSqe,
+    IOUringSqe, IoUringFd,
     bindings::{
-        IORING_ENTER_GETEVENTS, IORING_FEAT_SINGLE_MMAP, IORING_OFF_SQ_RING, IORING_OFF_SQES,
-        io_uring_cqe, io_uring_params, io_uring_sqe,
+        IORING_ENTER_SQ_WAKEUP, IORING_SETUP_SQPOLL, IORING_SQ_NEED_WAKEUP, io_uring_cqe,
+        io_uring_params,
     },
-    io_uring_enter_raw, io_uring_setup_raw,
+    io_uring_enter, io_uring_setup, mmap_ring_single_mmap, mmap_sqes_single_mmap,
 };
 
-pub fn io_uring_setup(entries: u32, params: &mut io_uring_params) -> io::Result<IoUringFd> {
-    // SAFETY: `params` is a valid, mutable pointer to an initialized
-    // `io_uring_params` that is live for the duration of the syscall.
-    // The kernel may write to this struct but will not retain the pointer
-    // after returning. No aliasing mutable references exist during the call.
-    let result = unsafe { io_uring_setup_raw(entries, params as *mut _) };
-    match result {
-        // SAFETY: According to the io_uring_setup(2) syscall contract, on success
-        // a fresh file descriptor is returned. No other code owns this FD yet,
-        // and it must be closed by the caller, making it safe to wrap in OwnedFd.
-        Ok(fd) => Ok(IoUringFd(unsafe { OwnedFd::from_raw_fd(fd) })),
-        Err(err) => Err(io::Error::from_raw_os_error(err)),
-    }
-}
-
-pub fn io_uring_enter(
-    fd: &IoUringFd,
-    to_submit: u32,
-    min_complete: u32,
-    flags: u32,
-) -> io::Result<i32> {
-    // SAFETY: `params` is a valid, mutable pointer to an initialized
-    // `io_uring_params` that is live for the duration of the syscall.
-    // The kernel may write to this struct but will not retain the pointer
-    // after returning. No aliasing mutable references exist during the call.
-    let result = unsafe {
-        io_uring_enter_raw(
-            fd.0.as_raw_fd(),
-            to_submit,
-            min_complete,
-            flags,
-            std::ptr::null(),
-        )
-    };
-
-    result.map_err(|err| io::Error::from_raw_os_error(err))
-}
-
-type SRingElement = u32;
-const QUEUE_DEPTH: u32 = 20;
-
-pub struct IoUringFd(OwnedFd);
-impl IoUringFd {
-    pub fn new(fd: OwnedFd) -> Self {
-        Self(fd)
-    }
-}
+const QUEUE_DEPTH: u32 = 1 << 15;
 
 pub struct IoUring {
     fd: IoUringFd,
     params: io_uring_params,
     ring: UnsafeCell<MmapMut>,
     sqes: UnsafeCell<MmapMut>,
+    reserve_tail: AtomicU32,
+    commit_tail: AtomicU32,
 }
+
+// SAFTEY:
+// - the ring buffers and sqe buffers are managed very carfully
+//   and all operations that access them, are ensuring the access is managed.
+unsafe impl Sync for IoUring {}
 
 impl IoUring {
     pub fn new() -> io::Result<Self> {
         let mut params = io_uring_params::new_zeroed();
+        params.flags |= IORING_SETUP_SQPOLL;
+
         let fd = io_uring_setup(QUEUE_DEPTH, &mut params)?;
         let ring = mmap_ring_single_mmap(&fd, &params)?;
         let sqes = mmap_sqes_single_mmap(&fd, &params)?;
-        println!("{:#?}", params);
         let s = Self {
             params,
             fd,
             ring,
             sqes,
+            reserve_tail: AtomicU32::new(0),
+            commit_tail: AtomicU32::new(0),
         };
+        assert_eq!(
+            params.sq_entries,
+            s.sq_ring_entries(),
+            "Implementation assumes this, uses "
+        );
 
         Ok(s)
     }
@@ -119,18 +87,18 @@ impl IoUring {
         unsafe { &*(self.mmap_base().add(offset) as *const u32) }
     }
 
-    pub fn sq_head_acquire(&self) -> u32 {
+    fn sq_head_acquire(&self) -> u32 {
         self.atomic_u32_at(self.params.sq_off.head)
             .load(Ordering::Acquire)
     }
 
-    pub fn sq_tail_relaxed(&self) -> u32 {
+    fn sq_tail_relaxed(&self) -> u32 {
         // Single-threaded read of tail; no other writers
         self.atomic_u32_at(self.params.sq_off.tail)
             .load(Ordering::Relaxed)
     }
 
-    pub fn publish_sq_tail(&self, new_tail: u32) {
+    fn publish_sq_tail(&self, new_tail: u32) {
         // Userspace writes; kernel reads. Store with Release.
         self.atomic_u32_at(self.params.sq_off.tail)
             .store(new_tail, Ordering::Release)
@@ -151,10 +119,11 @@ impl IoUring {
         unsafe { *self.u32_at(self.params.cq_off.ring_mask) }
     }
 
-    pub fn cq_ring_entries(&self) -> u32 {
-        // Immutable kernel metadata, safe to read directly
-        unsafe { *self.u32_at(self.params.cq_off.ring_entries) }
-    }
+    // No need for this, params.cq_entries
+    // pub fn cq_ring_entries(&self) -> u32 {
+    //     // Immutable kernel metadata, safe to read directly
+    //     unsafe { *self.u32_at(self.params.cq_off.ring_entries) }
+    // }
 
     // CQ
 
@@ -174,54 +143,120 @@ impl IoUring {
             .store(new_head, Ordering::Release)
     }
 
-    pub fn submit_sqe(&self, sqe: IOUringSqe) -> io::Result<i32> {
-        let head = self.sq_head_acquire();
-        let tail = self.sq_tail_relaxed();
-
-        let ring_index = tail & self.sq_ring_mask();
-
-        if tail == head + self.sq_ring_entries() {
-            panic!("Too many entries");
-        }
-
-        let sqe_index = tail % self.params.sq_entries;
-
-        assert_eq!(
-            ring_index, sqe_index,
-            "Assumeing these are the same size like the example does"
-        );
-
-        // TODO: handle submission of too many entries
-
-        // SAFETY: entry is in a valid position according to the tail
-        unsafe {
-            let sqe_pointer = self.sqe_ptr(sqe_index);
-            (*sqe_pointer) = sqe;
-        }
-
-        // SAFETY: entry is in a valid position according to the tail and
-        // points to a valid entry in the table
-        unsafe {
-            let ring_entry = self.sq_ring_element(ring_index);
-            *ring_entry = ring_index;
-        }
-
-        self.publish_sq_tail(tail + 1);
-
-        io_uring_enter(&self.fd, 1, 1, IORING_ENTER_GETEVENTS)
+    pub fn sq_flags_relaxed(&self) -> u32 {
+        self.atomic_u32_at(self.params.sq_off.flags)
+            .load(Ordering::Relaxed)
     }
 
-    pub fn read_cqe(&self) -> Option<io_uring_cqe> {
+    pub fn reserve_sqe(&self, sqe: IOUringSqe) {
+        // There are a couple of invariant here:
+
+        // the kernel makes sure this is true in its implementation
+        // sq.head <= sq.tail
+
+        // We need to make sure of this when we submit entries so that we don't overwrite our own entries
+        // sq.tail < sq.head + sq.entries
+
+        // Every submission goes through a reservation
+        // sq.tail <= self.commsion_tail <= self.reserve_tail < sq.head + sq.entries
+
+        // Another invariant that holds out throughout the application is that:
+        // Every sqe has a unique id of its own (that current reserve_tail)
+
+        // This allocates the id for this sqe, and ensures:
+        // self.reserve_tail < sq.head + sq.entries
+        let reserve_tail = self.reserve_tail.fetch_add(1, Ordering::Relaxed);
+        loop {
+            let head = self.sq_head_acquire();
+            if reserve_tail + 1 - head > self.sq_ring_entries() {
+                core::hint::spin_loop();
+            } else {
+                break;
+            }
+        }
+
+        // This index is completly ours! We can modify the sqe!
+        let index = reserve_tail & self.sq_ring_mask();
+
+        // The following code, assuemes the ring array and the entry array are the same size,
+        // The io_uring api returns sizes for each one of these, but we assert they are equal on creation
+
+        // SAFETY:
+        // - reserved_tail is updated atomically so this call has a unique reserved_tail
+        // - we spin looped in order to check that the queue has enough space for us
+        // - these array are completley synchronized in their sizes and values, we treat them as one
+        unsafe {
+            let sqe_pointer = self.sqe_ptr(index);
+            *sqe_pointer = sqe;
+
+            let ring_entry = self.sq_ring_element(index);
+            *ring_entry = index;
+        }
+
+        loop {
+            let commit_tail = self.commit_tail.load(Ordering::Acquire);
+            if commit_tail == reserve_tail {
+                // The commit tail points to a tail that is ensured to have
+                self.commit_tail.store(reserve_tail + 1, Ordering::Release);
+                break;
+            }
+            // We might have started the reservation in the middle of another reservation
+            // Wait for all previous reservation to commit so that we can commit ourselves
+            core::hint::spin_loop();
+        }
+    }
+
+    // SAFETY / INVARIANT:
+    // Only a single thread may publish sq.tail.
+    // All SQE producers must commit entries in order via commit_tail, reserve_sqe ensures this
+    pub fn publish_sqes(&self) {
+        loop {
+            let commit_tail = self.commit_tail.load(Ordering::Acquire);
+            let published = self.sq_tail_relaxed();
+
+            if commit_tail != published {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        let commit_tail = self.commit_tail.load(Ordering::Acquire);
+        self.publish_sq_tail(commit_tail);
+    }
+
+    pub fn wakeup_if_needed(&self) -> io::Result<()> {
+        let flags = self.sq_flags_relaxed();
+        if flags & IORING_SQ_NEED_WAKEUP != 0 {
+            _ = io_uring_enter(&self.fd, 0, 0, IORING_ENTER_SQ_WAKEUP)?;
+        }
+        Ok(())
+    }
+
+    // SAFETY / INVARIANT:
+    // This function assumes a single CQ consumer.
+    // Concurrent calls would race on cq.head.
+    pub fn read_cqes(&self) -> Vec<io_uring_cqe> {
+        // We know for sure that head <= tail
+        loop {
+            let tail = self.cq_tail_acquire();
+            let head = self.cq_head_acquire();
+            if tail != head {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+
         let tail = self.cq_tail_acquire();
         let head = self.cq_head_acquire();
-        if head == tail {
-            return None;
-        }
-        let idx = head & self.cq_ring_mask();
-        let cqe = unsafe { *self.cqe_ptr(idx) };
 
-        self.publish_cq_head(head + 1);
-        return Some(cqe);
+        let cqes = (head..tail)
+            .map(|i| {
+                let idx = i & self.cq_ring_mask();
+                unsafe { *self.cqe_ptr(idx) }
+            })
+            .collect();
+
+        self.publish_cq_head(tail);
+        return cqes;
     }
 
     fn sqe_ptr(&self, idx: u32) -> *mut IOUringSqe {
@@ -264,48 +299,4 @@ impl IoUring {
             array.add(idx as usize)
         }
     }
-}
-
-pub fn mmap_ring_single_mmap(
-    fd: &IoUringFd,
-    p: &io_uring_params,
-) -> io::Result<UnsafeCell<MmapMut>> {
-    assert!(p.features & IORING_FEAT_SINGLE_MMAP != 0);
-    let sring_end = p.sq_off.array as usize + p.sq_entries as usize * size_of::<SRingElement>();
-    let cring_end = p.cq_off.cqes as usize + p.cq_entries as usize * size_of::<io_uring_cqe>();
-    let mmap_size = usize::max(sring_end, cring_end);
-
-    // SAFETY:
-    // IORING_FEAT_SINGLE_MMAP guarantees that the SQ and CQ rings share a single
-    // mmap starting at IORING_OFF_SQ_RING. The maximum accessed offset is the end
-    // of either the SQ array or CQE array as described by the kernel-provided
-    // offsets and entry counts, so mapping max(sring_end, cring_end) bytes is
-    // sufficient and bounds all kernel and userspace accesses.
-    Ok(UnsafeCell::new(unsafe {
-        MmapOptions::new()
-            .len(mmap_size)
-            .populate()
-            .offset(IORING_OFF_SQ_RING)
-            .map_mut(fd.0.as_raw_fd())?
-    }))
-}
-
-pub fn mmap_sqes_single_mmap(
-    ring: &IoUringFd,
-    p: &io_uring_params,
-) -> io::Result<UnsafeCell<MmapMut>> {
-    let sqe_entries = p.sq_entries as usize * size_of::<IOUringSqe>();
-
-    // SAFETY:
-    // The io_uring ABI defines the region at IORING_OFF_SQES as a contiguous array
-    // of `sq_entries` `IOUringSqe`s with no extra metadata, so mapping
-    // `sq_entries * sizeof(io_uring_sqe)` bytes fully covers all kernel and
-    // userspace accesses to the SQE array.
-    Ok(UnsafeCell::new(unsafe {
-        MmapOptions::new()
-            .len(sqe_entries)
-            .populate()
-            .offset(IORING_OFF_SQES)
-            .map_mut(ring.0.as_raw_fd())?
-    }))
 }
