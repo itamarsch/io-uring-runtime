@@ -25,7 +25,7 @@ impl Submitter {
     /// `Publisher::publish` is called.
     ///
     /// Blocks if the queue is full.
-    pub fn submit(&self, sqe: IOUringSqe) {
+    pub fn submit_raw(&self, sqe: IOUringSqe) {
         self.core.reserve_sqe(sqe);
     }
 }

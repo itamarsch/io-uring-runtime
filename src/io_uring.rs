@@ -35,15 +35,15 @@ pub struct IoUring {
 /// # Examples
 ///
 /// ```rust
-/// use io_uring::io_uring;
+/// use io_uring::io_uring::io_uring;
 ///
 /// let io_uring = io_uring()?;
 /// // Use io_uring.consumer, io_uring.publisher, io_uring.submitter
 /// # Ok::<(), std::io::Error>(())
 /// ```
-pub fn io_uring() -> io::Result<IoUring> {
+pub fn io_uring(queue_depth: u32) -> io::Result<IoUring> {
     #[allow(clippy::arc_with_non_send_sync)]
-    let core = Arc::new(core::IoUringCore::new()?);
+    let core = Arc::new(core::IoUringCore::new(queue_depth)?);
     Ok(IoUring {
         consumer: Consumer::new(core.clone()),
         publisher: Publisher::new(core.clone()),

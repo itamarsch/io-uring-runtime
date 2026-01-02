@@ -27,16 +27,14 @@ impl Publisher {
     ///
     /// # Errors
     ///
-    /// Returns an `io::Error` if waking up the io_uring fails.
-    pub fn publish(&self) -> io::Result<()> {
+    /// Returns an `io::Error` if waking up the io_uring fails
+    /// Returns false if there was nothing to publish
+    pub fn publish(&self) -> io::Result<bool> {
         self.core.wakeup_if_needed()?;
 
         // SAFETY: `Publisher` is not `Sync`, so `publish` cannot be called
         // concurrently. All invariants required by `publish_sqes` are upheld.
-        unsafe {
-            self.core.publish_sqes();
-        }
-        Ok(())
+        Ok(unsafe { self.core.publish_sqes() })
     }
 }
 

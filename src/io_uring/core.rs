@@ -16,7 +16,6 @@ use crate::sys::{
     io_uring_enter, io_uring_setup, mmap_ring_single_mmap, mmap_sqes_single_mmap,
 };
 
-const QUEUE_DEPTH: u32 = 1 << 15;
 pub(super) struct IoUringCore {
     fd: IoUringFd,
     params: io_uring_params,
@@ -32,11 +31,11 @@ pub(super) struct IoUringCore {
 // unsafe impl Sync for IoUringCore {}
 
 impl IoUringCore {
-    pub fn new() -> io::Result<Self> {
+    pub fn new(queue_depth: u32) -> io::Result<Self> {
         let mut params = io_uring_params::new_zeroed();
         params.flags |= IORING_SETUP_SQPOLL;
 
-        let fd = io_uring_setup(QUEUE_DEPTH, &mut params)?;
+        let fd = io_uring_setup(queue_depth, &mut params)?;
         let ring = mmap_ring_single_mmap(&fd, &params)?;
         let sqes = mmap_sqes_single_mmap(&fd, &params)?;
         let s = Self {
@@ -77,7 +76,7 @@ impl IoUringCore {
         loop {
             let head = self.sq_head_acquire();
             if reserve_tail + 1 - head > self.sq_ring_entries() {
-                core::hint::spin_loop();
+                std::thread::yield_now();
             } else {
                 break;
             }
@@ -102,33 +101,30 @@ impl IoUringCore {
         }
 
         loop {
-            let commit_tail = self.commit_tail.load(Ordering::Acquire);
+            let commit_tail = self.commit_tail.load(Ordering::SeqCst);
             if commit_tail == reserve_tail {
                 // The commit tail points to a tail that is ensured to have
-                self.commit_tail.store(reserve_tail + 1, Ordering::Release);
+                self.commit_tail.store(reserve_tail + 1, Ordering::SeqCst);
                 break;
             }
             // We might have started the reservation in the middle of another reservation
             // Wait for all previous reservation to commit so that we can commit ourselves
-            core::hint::spin_loop();
+            std::thread::yield_now();
         }
     }
 
     // SAFETY / INVARIANT:
     // Only a single thread may publish sq.tail.
     // All SQE producers must commit entries in order via commit_tail, reserve_sqe ensures this
-    pub unsafe fn publish_sqes(&self) {
-        loop {
-            let commit_tail = self.commit_tail.load(Ordering::Acquire);
-            let published = self.sq_tail_relaxed();
+    pub unsafe fn publish_sqes(&self) -> bool {
+        let commit_tail = self.commit_tail.load(Ordering::SeqCst);
+        let published = self.sq_tail_relaxed();
 
-            if commit_tail != published {
-                break;
-            }
-            core::hint::spin_loop();
+        if commit_tail != published {
+            self.publish_sq_tail(commit_tail);
+            return true;
         }
-        let commit_tail = self.commit_tail.load(Ordering::Acquire);
-        self.publish_sq_tail(commit_tail);
+        false
     }
 
     pub fn wakeup_if_needed(&self) -> io::Result<()> {
@@ -150,7 +146,7 @@ impl IoUringCore {
             if tail != head {
                 break;
             }
-            core::hint::spin_loop();
+            std::thread::yield_now();
         }
 
         let tail = self.cq_tail_acquire();
