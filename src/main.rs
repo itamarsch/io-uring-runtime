@@ -15,7 +15,10 @@ mod io_uring;
 mod sys;
 
 fn main() -> io::Result<()> {
-    let (consumer, publisher, submitter) = io_uring::io_uring()?;
+    let io_uring = io_uring::io_uring()?;
+    let consumer = io_uring.consumer;
+    let publisher = io_uring.publisher;
+    let submitter = io_uring.submitter;
 
     let s1 = submitter.clone();
     let t1 = spawn(move || -> io::Result<()> {

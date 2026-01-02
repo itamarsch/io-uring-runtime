@@ -2,6 +2,10 @@ use std::{io, marker::PhantomData, sync::Arc};
 
 use super::core::IoUringCore;
 
+/// A handle for publishing submitted I/O operations to the kernel, making them available for processing.
+///
+/// The `Publisher` commits enqueued operations to the kernel and handles waking up
+/// the io_uring if necessary. It is not `Sync`, so it should be used from a single thread.
 pub struct Publisher {
     core: Arc<IoUringCore>,
     _not_sync: PhantomData<*mut ()>,
@@ -15,6 +19,15 @@ impl Publisher {
         }
     }
 
+    /// Publishes all submitted I/O operations to the kernel and wakes up the io_uring if necessary.
+    ///
+    /// This method makes all previously submitted operations visible to the kernel
+    /// for processing. It may also wake up the kernel thread if the io_uring is
+    /// configured for polling.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `io::Error` if waking up the io_uring fails.
     pub fn publish(&self) -> io::Result<()> {
         self.core.wakeup_if_needed()?;
 
