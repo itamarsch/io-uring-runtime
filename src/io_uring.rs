@@ -42,6 +42,7 @@ pub struct IoUring {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 pub fn io_uring() -> io::Result<IoUring> {
+    #[allow(clippy::arc_with_non_send_sync)]
     let core = Arc::new(core::IoUringCore::new()?);
     Ok(IoUring {
         consumer: Consumer::new(core.clone()),

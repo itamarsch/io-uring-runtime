@@ -94,10 +94,10 @@ impl IoUringCore {
         // - we spin looped in order to check that the queue has enough space for us
         // - these array are completley synchronized in their sizes and values, we treat them as one
         unsafe {
-            let sqe_pointer = self.sqe_ptr(index);
+            let sqe_pointer = self.sqe_ptr(index).expect("mask should be correct");
             *sqe_pointer = sqe;
 
-            let ring_entry = self.sq_ring_element(index);
+            let ring_entry = self.sq_ring_element(index).expect("mask should be correct");
             *ring_entry = index;
         }
 
@@ -159,44 +159,60 @@ impl IoUringCore {
         let cqes = (head..tail)
             .map(|i| {
                 let idx = i & self.cq_ring_mask();
-                unsafe { *self.cqe_ptr(idx) }
+
+                // SAFETY: The index is masked to be within bounds of the CQ ring,
+                // and the kernel ensures that entries between head and tail are valid.
+                // The mmap is set up correctly, and we're the single consumer.
+                unsafe { *self.cqe_ptr(idx).expect("Mask should be valid") }
             })
             .collect();
 
         self.publish_cq_head(tail);
-        return cqes;
+        cqes
     }
 
     fn sq_head_acquire(&self) -> u32 {
         self.atomic_u32_at(self.params.sq_off.head)
+            .expect("Offset recevied from kernel is valid")
             .load(Ordering::Acquire)
     }
 
     fn sq_tail_relaxed(&self) -> u32 {
         // Single-threaded read of tail; no other writers
         self.atomic_u32_at(self.params.sq_off.tail)
+            .expect("Offset recevied from kernel is valid")
             .load(Ordering::Relaxed)
     }
 
     fn publish_sq_tail(&self, new_tail: u32) {
         // Userspace writes; kernel reads. Store with Release.
         self.atomic_u32_at(self.params.sq_off.tail)
+            .expect("Offset recevied from kernel is valid")
             .store(new_tail, Ordering::Release)
     }
 
     fn sq_ring_mask(&self) -> u32 {
         // Immutable kernel metadata, safe to read directly
-        unsafe { *self.u32_at(self.params.sq_off.ring_mask) }
+        unsafe {
+            self.u32_at(self.params.sq_off.ring_mask)
+                .expect("Offset recevied from kernel is valid")
+        }
     }
 
     fn sq_ring_entries(&self) -> u32 {
         // Immutable kernel metadata, safe to read directly
-        unsafe { *self.u32_at(self.params.sq_off.ring_entries) }
+        unsafe {
+            self.u32_at(self.params.sq_off.ring_entries)
+                .expect("Offset recevied from kernel is valid")
+        }
     }
 
     fn cq_ring_mask(&self) -> u32 {
         // Immutable kernel metadata, safe to read directly
-        unsafe { *self.u32_at(self.params.cq_off.ring_mask) }
+        unsafe {
+            self.u32_at(self.params.cq_off.ring_mask)
+                .expect("Offset recevied from kernel is valid")
+        }
     }
 
     // No need for this, params.cq_entries
@@ -210,39 +226,43 @@ impl IoUringCore {
     fn cq_head_acquire(&self) -> u32 {
         // Single-threaded user write assumed
         self.atomic_u32_at(self.params.cq_off.head)
+            .expect("Offset recevied from kernel is valid")
             .load(Ordering::Acquire)
     }
 
     fn cq_tail_acquire(&self) -> u32 {
         self.atomic_u32_at(self.params.cq_off.tail)
+            .expect("Offset recevied from kernel is valid")
             .load(Ordering::Acquire)
     }
 
     fn publish_cq_head(&self, new_head: u32) {
         self.atomic_u32_at(self.params.cq_off.head)
+            .expect("Offset recevied from kernel is valid")
             .store(new_head, Ordering::Release)
     }
 
     fn sq_flags_relaxed(&self) -> u32 {
         self.atomic_u32_at(self.params.sq_off.flags)
+            .expect("Offset received from kernel is valid")
             .load(Ordering::Relaxed)
     }
 
-    fn sqe_ptr(&self, idx: u32) -> *mut IOUringSqe {
+    fn sqe_ptr(&self, idx: u32) -> Option<*mut IOUringSqe> {
         if idx >= self.params.sq_entries {
-            panic!("Invalid index");
+            return None;
         }
 
         // SAFTEY: we don't access the mmap data, only the address
         unsafe {
             let base = (*self.sqes.get()).as_mut_ptr() as *mut IOUringSqe;
-            base.add(idx as usize)
+            Some(base.add(idx as usize))
         }
     }
 
-    fn cqe_ptr(&self, idx: u32) -> *mut io_uring_cqe {
+    fn cqe_ptr(&self, idx: u32) -> Option<*mut io_uring_cqe> {
         if idx >= self.params.cq_entries {
-            panic!("Invalid index");
+            return None;
         }
 
         // SAFTEY: we don't access the mmap data, only the address
@@ -250,13 +270,13 @@ impl IoUringCore {
             let base = (*self.ring.get())
                 .as_mut_ptr()
                 .add(self.params.cq_off.cqes as usize) as *mut io_uring_cqe;
-            base.add(idx as usize)
+            Some(base.add(idx as usize))
         }
     }
 
-    fn sq_ring_element(&self, idx: u32) -> *mut u32 {
+    fn sq_ring_element(&self, idx: u32) -> Option<*mut u32> {
         if idx >= self.sq_ring_entries() {
-            panic!("Invalid index");
+            return None;
         }
 
         // SAFTEY: we don't access the mmap data, only the address
@@ -265,7 +285,7 @@ impl IoUringCore {
                 .as_mut_ptr()
                 .add(self.params.sq_off.array as usize) as *mut u32;
 
-            array.add(idx as usize)
+            Some(array.add(idx as usize))
         }
     }
 
@@ -274,25 +294,25 @@ impl IoUringCore {
         unsafe { (*self.ring.get()).as_ptr() }
     }
 
-    fn atomic_u32_at(&self, offset: u32) -> &AtomicU32 {
+    fn atomic_u32_at(&self, offset: u32) -> Option<&AtomicU32> {
         let offset = offset as usize;
         let len = unsafe { &*self.ring.get() }.len();
         if offset + size_of::<AtomicU32>() > len {
-            panic!("Invalid offset");
+            return None;
         }
 
         // SAFETY: offset points to valid u32 within the mmap, possibly concurrently modified by kernel
-        unsafe { &*(self.mmap_base().add(offset) as *const AtomicU32) }
+        Some(unsafe { &*(self.mmap_base().add(offset) as *const AtomicU32) })
     }
 
-    unsafe fn u32_at(&self, offset: u32) -> &u32 {
+    unsafe fn u32_at(&self, offset: u32) -> Option<u32> {
         let offset = offset as usize;
         let len = unsafe { &*self.ring.get() }.len();
         if offset + 4 > len {
-            panic!("Invalid offset");
+            return None;
         }
 
         // SAFETY: offset points to a valid u32 in mmap, assumed immutable
-        unsafe { &*(self.mmap_base().add(offset) as *const u32) }
+        Some(unsafe { *(self.mmap_base().add(offset) as *const u32) })
     }
 }

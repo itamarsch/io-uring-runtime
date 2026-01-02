@@ -74,7 +74,7 @@ pub fn io_uring_enter(
         )
     };
 
-    result.map_err(|err| io::Error::from_raw_os_error(err))
+    result.map_err(io::Error::from_raw_os_error)
 }
 pub fn mmap_ring_single_mmap(
     fd: &IoUringFd,

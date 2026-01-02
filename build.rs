@@ -23,8 +23,7 @@ fn main() {
 #[derive(Debug)]
 struct ZeroCopyDeriveCallback;
 
-const STRUCTS_FOR_DERIVE: [&'static str; 3] =
-    ["io_uring_params", "io_sqring_offsets", "io_cqring_offsets"];
+const STRUCTS_FOR_DERIVE: [&str; 3] = ["io_uring_params", "io_sqring_offsets", "io_cqring_offsets"];
 
 impl ParseCallbacks for ZeroCopyDeriveCallback {
     fn add_derives(&self, i: &bindgen::callbacks::DeriveInfo<'_>) -> Vec<String> {
