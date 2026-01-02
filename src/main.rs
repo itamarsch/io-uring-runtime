@@ -9,18 +9,12 @@ use std::{
 
 use zerocopy::FromZeros;
 
-use crate::sys::{
-    IOUringSqe,
-    bindings::{IORING_OP_READ, io_uring_sqe},
-};
+use crate::sys::{IOUringSqe, bindings::IORING_OP_READ};
 
 mod io_uring;
 mod sys;
 
 fn main() -> io::Result<()> {
-    assert_eq!(size_of::<IOUringSqe>(), size_of::<io_uring_sqe>());
-    assert_eq!(align_of::<IOUringSqe>(), align_of::<io_uring_sqe>());
-
     let (consumer, publisher, submitter) = io_uring::io_uring()?;
 
     let s1 = submitter.clone();

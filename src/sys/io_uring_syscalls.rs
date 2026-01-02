@@ -13,20 +13,10 @@ use core::ffi::c_void;
 
 use crate::sys::bindings::io_uring_params;
 
-/* ===========================
- * Syscall numbers (x86_64)
- * =========================== */
-
-#[inline(always)]
 unsafe fn errno() -> i32 {
     unsafe { *libc::__errno_location() }
 }
 
-/* ===========================
- * Raw syscall wrappers
- * =========================== */
-
-#[inline]
 pub unsafe fn io_uring_setup_raw(entries: u32, params: *mut io_uring_params) -> Result<i32, i32> {
     let ret = unsafe { libc::syscall(libc::SYS_io_uring_setup, entries, params) };
     if ret == -1 {
@@ -36,7 +26,6 @@ pub unsafe fn io_uring_setup_raw(entries: u32, params: *mut io_uring_params) -> 
     }
 }
 
-#[inline]
 pub unsafe fn io_uring_enter_raw(
     fd: i32,
     to_submit: u32,
@@ -61,7 +50,6 @@ pub unsafe fn io_uring_enter_raw(
     }
 }
 
-#[inline]
 pub unsafe fn io_uring_register_raw(
     fd: i32,
     opcode: u32,
