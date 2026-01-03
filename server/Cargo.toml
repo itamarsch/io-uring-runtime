@@ -4,4 +4,4 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-io_uring_runtime = { path = "../io_uring_runtime" }
+io-uring-runtime = { path = "../io-uring-runtime" }

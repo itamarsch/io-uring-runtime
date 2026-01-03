@@ -1,3 +1,3 @@
 [workspace]
-members = ["io_uring", "io_uring_runtime", "server"]
+members = ["io-uring", "io-uring-runtime", "server"]
 resolver = "3"

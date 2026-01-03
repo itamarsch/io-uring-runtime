@@ -1,7 +1,0 @@
-[package]
-name = "io_uring_runtime"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-io_uring = { path = "../io_uring" }
