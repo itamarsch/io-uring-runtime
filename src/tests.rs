@@ -3,7 +3,6 @@ use std::{
     collections::HashSet,
     fs::File,
     io,
-    os::fd::AsRawFd,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -12,15 +11,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use zerocopy::FromZeros;
-
-use crate::{
-    Consumer, Publisher, Submitter, io_uring,
-    sys::{
-        IOUringSqe,
-        bindings::{IORING_OP_READ, io_uring_cqe},
-    },
-};
+use crate::{Consumer, IoUring, Publisher, Submitter, sys::bindings::io_uring_cqe};
 
 const NUM_THREADS: usize = 16;
 const SUBMISSIONS_PER_THREAD: usize = 10_000;
@@ -36,21 +27,18 @@ fn spawn_submitter(
     tx: mpsc::Sender<BufferKeepAlive>,
 ) -> JoinHandle<io::Result<()>> {
     thread::spawn(move || {
-        let mut sqe = IOUringSqe::new_zeroed();
         let file = File::open("/dev/random")?;
         let buffer: Buffer = Box::new(UnsafeCell::new([0; BUFFER_SIZE]));
 
         for _ in 0..SUBMISSIONS_PER_THREAD {
             let ud = user_data.fetch_add(1, Ordering::Relaxed) as u64;
-
-            sqe.opcode = IORING_OP_READ as u8;
-            sqe.fd = file.as_raw_fd();
-            sqe.addr = unsafe { &*buffer.get() }.as_ptr() as u64;
-            sqe.len = BUFFER_SIZE as u32;
-            sqe.off = 0;
-            sqe.user_data = ud;
-
-            submitter.submit_raw(sqe);
+            submitter.submit_read(
+                &file,
+                unsafe { &mut *buffer.get() }.as_mut_ptr(),
+                BUFFER_SIZE,
+                0,
+                ud,
+            );
         }
 
         // Keep buffer + fd alive
@@ -91,7 +79,7 @@ fn spawn_consumer(
 
 #[test]
 fn multi_thread_submit_test() -> io::Result<()> {
-    let ring = io_uring(1 << 15)?;
+    let ring = IoUring::new(1 << 15)?;
 
     let completions = Arc::new(Mutex::new(Vec::new()));
     let user_data = Arc::new(AtomicUsize::new(0));

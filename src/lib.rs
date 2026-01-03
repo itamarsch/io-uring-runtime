@@ -25,31 +25,33 @@ pub struct IoUring {
     pub submitter: Submitter,
 }
 
-/// Creates a new io_uring instance with default parameters.
-///
-/// This function initializes an io_uring ring with a fixed queue depth and enables single-mmap mode
-/// for efficient memory usage. It returns an `IoUring` struct containing handles for all operations.
-///
-/// # Errors
-///
-/// Returns an `io::Error` if the io_uring setup fails, such as due to insufficient permissions
-/// or unsupported kernel features.
-///
-/// # Examples
-///
-/// ```rust
-/// use io_uring::io_uring;
-///
-/// let io_uring = io_uring(1 << 15)?;
-/// // Use io_uring.consumer, io_uring.publisher, io_uring.submitter
-/// # Ok::<(), std::io::Error>(())
-/// ```
-pub fn io_uring(queue_depth: u32) -> io::Result<IoUring> {
-    #[allow(clippy::arc_with_non_send_sync)]
-    let core = Arc::new(core::IoUringCore::new(queue_depth)?);
-    Ok(IoUring {
-        consumer: Consumer::new(core.clone()),
-        publisher: Publisher::new(core.clone()),
-        submitter: Submitter::new(core),
-    })
+impl IoUring {
+    /// Creates a new IoUring instance with default parameters.
+    ///
+    /// This function initializes an IoUring ring with a fixed queue depth and enables single-mmap mode
+    /// for efficient memory usage.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `io::Error` if the IoUring setup fails, such as due to insufficient permissions
+    /// or unsupported kernel features.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use io_uring::IoUring;
+    ///
+    /// let io_uring = IoUring::new(1 << 15)?;
+    /// // Use io_uring.consumer, io_uring.publisher, io_uring.submitter
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn new(queue_depth: u32) -> io::Result<IoUring> {
+        #[allow(clippy::arc_with_non_send_sync)]
+        let core = Arc::new(core::IoUringCore::new(queue_depth)?);
+        Ok(IoUring {
+            consumer: Consumer::new(core.clone()),
+            publisher: Publisher::new(core.clone()),
+            submitter: Submitter::new(core),
+        })
+    }
 }
