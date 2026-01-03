@@ -24,7 +24,7 @@ use crate::sys::bindings::{
     zerocopy_derive::KnownLayout,
 )]
 
-pub struct IOUringSqe {
+pub struct IoUringSqe {
     pub opcode: u8,
     pub flags: u8,
     pub ioprio: u16,
@@ -104,11 +104,11 @@ pub fn mmap_sqes_single_mmap(
     ring: &IoUringFd,
     p: &io_uring_params,
 ) -> io::Result<UnsafeCell<MmapMut>> {
-    let sqe_entries = p.sq_entries as usize * size_of::<IOUringSqe>();
+    let sqe_entries = p.sq_entries as usize * size_of::<IoUringSqe>();
 
     // SAFETY:
     // The io_uring ABI defines the region at IORING_OFF_SQES as a contiguous array
-    // of `sq_entries` `IOUringSqe`s with no extra metadata, so mapping
+    // of `sq_entries` `IoUringSqe`s with no extra metadata, so mapping
     // `sq_entries * sizeof(io_uring_sqe)` bytes fully covers all kernel and
     // userspace accesses to the SQE array.
     Ok(UnsafeCell::new(unsafe {

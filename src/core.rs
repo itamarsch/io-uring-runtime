@@ -8,7 +8,7 @@ use memmap2::MmapMut;
 use zerocopy::FromZeros;
 
 use crate::sys::{
-    IOUringSqe, IoUringFd,
+    IoUringFd, IoUringSqe,
     bindings::{
         IORING_ENTER_SQ_WAKEUP, IORING_SETUP_SQPOLL, IORING_SQ_NEED_WAKEUP, io_uring_cqe,
         io_uring_params,
@@ -55,7 +55,7 @@ impl IoUringCore {
         Ok(s)
     }
 
-    pub fn reserve_sqe(&self, sqe: IOUringSqe) {
+    pub fn reserve_sqe(&self, sqe: IoUringSqe) {
         // There are a couple of invariant here:
 
         // the kernel makes sure this is true in its implementation
@@ -244,14 +244,14 @@ impl IoUringCore {
             .load(Ordering::Relaxed)
     }
 
-    fn sqe_ptr(&self, idx: u32) -> Option<*mut IOUringSqe> {
+    fn sqe_ptr(&self, idx: u32) -> Option<*mut IoUringSqe> {
         if idx >= self.params.sq_entries {
             return None;
         }
 
         // SAFTEY: we don't access the mmap data, only the address
         unsafe {
-            let base = (*self.sqes.get()).as_mut_ptr() as *mut IOUringSqe;
+            let base = (*self.sqes.get()).as_mut_ptr() as *mut IoUringSqe;
             Some(base.add(idx as usize))
         }
     }

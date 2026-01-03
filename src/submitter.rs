@@ -2,7 +2,7 @@ use std::{os::fd::AsRawFd, sync::Arc};
 
 use zerocopy::FromZeros;
 
-use crate::sys::{IOUringSqe, bindings::IORING_OP_READ};
+use crate::sys::{IoUringSqe, bindings::IORING_OP_READ};
 
 use super::core::IoUringCore;
 
@@ -48,7 +48,7 @@ impl Submitter {
         offset: usize,
         user_data: u64,
     ) {
-        let mut sqe = IOUringSqe::new_zeroed();
+        let mut sqe = IoUringSqe::new_zeroed();
         sqe.opcode = IORING_OP_READ as u8;
         sqe.fd = fd.as_raw_fd();
         sqe.addr = buf as u64;
@@ -61,11 +61,11 @@ impl Submitter {
     /// Submits an I/O operation to the submission queue.
     ///
     /// This method reserves space in the submission queue and copies the provided
-    /// `IOUringSqe` into it. The operation is not yet visible to the kernel until
+    /// `IoUringSqe` into it. The operation is not yet visible to the kernel until
     /// `Publisher::publish` is called.
     ///
     /// Blocks if the queue is full.
-    pub fn submit_raw(&self, sqe: IOUringSqe) {
+    pub fn submit_raw(&self, sqe: IoUringSqe) {
         self.core.reserve_sqe(sqe);
     }
 }

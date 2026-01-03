@@ -1,9 +1,8 @@
-mod core;
-pub mod sys;
-
 mod consumer;
+mod core;
 mod publisher;
 mod submitter;
+mod sys;
 #[cfg(test)]
 mod tests;
 
